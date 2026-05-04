@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from src.ai_formatter import (
+    HIGHLIGHT_PROMPT,
     _REGISTRY,
     fallback_format,
     format_with_ai,
@@ -85,3 +86,21 @@ class TestFormatWithAi:
         register_provider("failing", _FailingProvider)
         result = format_with_ai("hello", provider_name="failing")
         assert "AI formatting was unavailable" in result
+
+    def test_highlight_prompt_with_provider(self):
+        register_provider("dummy", _DummyProvider)
+        result = format_with_ai("some text", provider_name="dummy", prompt_template=HIGHLIGHT_PROMPT)
+        assert result == "FORMATTED: some text"
+
+
+class TestHighlightPrompt:
+    def test_template_substitution(self):
+        rendered = HIGHLIGHT_PROMPT.format(text="sample content")
+        assert "sample content" in rendered
+        assert "study-notes assistant" in rendered
+
+    def test_contains_selection_guidance(self):
+        rendered = HIGHLIGHT_PROMPT.format(text="")
+        assert "definition" in rendered.lower()
+        assert "original wording" in rendered.lower()
+        assert "SKIP" in rendered

@@ -56,8 +56,10 @@ class TestMergeCrossPageHighlights:
         assert merged[0].pages == [1, 2]
         assert "continues" in merged[0].text
         assert "more words" in merged[0].text
-        # The consumed highlights should be removed from the pages.
-        assert len(updated[0].highlights) == 0
+        # Page A keeps the merged highlight inline; page B's partial is removed.
+        assert len(updated[0].highlights) == 1
+        assert "continues" in updated[0].highlights[0].text
+        assert "more words" in updated[0].highlights[0].text
         assert len(updated[1].highlights) == 0
 
     def test_no_merge_when_sentence_ends(self):
@@ -98,7 +100,11 @@ class TestMergeCrossPageHighlights:
         ]
         updated, merged = merge_cross_page_highlights(pages, page_heights=[842, 842])
         assert len(merged) == 1
-        assert len(updated[0].highlights) == 1
+        # Page A keeps non-consumed + merged inline.
+        assert len(updated[0].highlights) == 2
         assert updated[0].highlights[0].text == "Keep this one."
+        assert "continues" in updated[0].highlights[1].text
+        assert "seamlessly" in updated[0].highlights[1].text
+        # Page B keeps only the non-consumed one.
         assert len(updated[1].highlights) == 1
         assert updated[1].highlights[0].text == "Keep this too."

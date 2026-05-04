@@ -32,14 +32,19 @@ uv sync
 
 ## Usage
 
+### Extract Highlights (default)
+
 ```bash
 # Basic usage — extracts highlights and produces Markdown (no AI)
 uv run python src/main.py --input path/to/document.pdf
 
 # With an AI provider for coherence-checking and formatting
+uv run python src/main.py highlights --input document.pdf --ai-provider copilot
+uv run python src/main.py highlights --input document.pdf --ai-provider gemini
+uv run python src/main.py highlights --input document.pdf --ai-provider chatgpt
+
+# The "highlights" sub-command is the default, so this also works:
 uv run python src/main.py --input document.pdf --ai-provider copilot
-uv run python src/main.py --input document.pdf --ai-provider gemini
-uv run python src/main.py --input document.pdf --ai-provider chatgpt
 
 # Custom output directory
 uv run python src/main.py --input document.pdf --output-dir my_notes/
@@ -47,6 +52,20 @@ uv run python src/main.py --input document.pdf --output-dir my_notes/
 # Verbose logging
 uv run python src/main.py --input document.pdf -v
 ```
+
+### AI Highlight (no annotations needed)
+
+Use AI to select key passages from full page text — no PDF highlight annotations required:
+
+```bash
+uv run python src/main.py ai-highlight --input document.pdf --ai-provider copilot
+uv run python src/main.py ai-highlight --input document.pdf --ai-provider gemini
+
+# Process a specific page range with verbose logging
+uv run python src/main.py ai-highlight --input document.pdf --ai-provider copilot --pages 1-50 -v
+```
+
+The `ai-highlight` command extracts all text from each page, sends it to the AI provider, and asks it to select the passages worth keeping (key definitions, core concepts, important arguments, etc.). The `--ai-provider` flag is required for this command.
 
 ### AI Provider Configuration
 
@@ -91,4 +110,5 @@ uv run python -m pytest tests/ -v
 ## Documentation
 
 - **[Design Document](docs/design.md)** — Architecture, components, and technology choices.
+- **[AI Highlight Design](docs/ai-highlight-design.md)** — Design for the AI-based passage selection feature.
 - **[Agents.md](Agents.md)** — Shared requirements and conventions for all contributors (human and AI).

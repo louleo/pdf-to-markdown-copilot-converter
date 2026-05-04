@@ -13,7 +13,7 @@ from typing import Optional
 from src.pdf_processor import HighlightAnnotation, PageData
 
 # Default margin threshold (in points) for detecting annotations near edges.
-DEFAULT_MARGIN_THRESHOLD = 72.0  # 1 inch
+DEFAULT_MARGIN_THRESHOLD = 150.0  # ~2 inches — generous to catch most splits
 
 # Sentence-ending punctuation pattern.
 _SENTENCE_END_RE = re.compile(r"[.!?…][\"'\u201c\u201d\u2018\u2019]?\s*$")
@@ -81,7 +81,8 @@ def merge_cross_page_highlights(
     heights = page_heights or [default_height] * len(pages)
 
     merged_highlights: list[MergedHighlight] = []
-    consumed_indices: set[tuple[int, int]] = set()  # (page_idx, highlight_idx)
+    # Map consumed (page_idx, highlight_idx) → replacement text (or None to remove).
+    replacements: dict[tuple[int, int], Optional[str]] = {}
 
     for i in range(len(pages) - 1):
         page_a = pages[i]
@@ -91,39 +92,50 @@ def merge_cross_page_highlights(
         if not page_a.highlights or not page_b.highlights:
             continue
 
-        # Check the *last* highlight on page A and the *first* on page B.
         last_idx = len(page_a.highlights) - 1
         last_h = page_a.highlights[last_idx]
         first_h = page_b.highlights[0]
 
-        if (
-            _is_near_bottom(last_h, h, threshold)
-            and _is_near_top(first_h, threshold)
-            and _looks_like_continuation(last_h.text, first_h.text)
-        ):
+        if _looks_like_continuation(last_h.text, first_h.text):
+            merged_text = last_h.text + " " + first_h.text
             merged = MergedHighlight(
-                text=last_h.text + " " + first_h.text,
+                text=merged_text,
                 pages=[page_a.page, page_b.page],
                 coordinates_start=last_h.coordinates,
                 coordinates_end=first_h.coordinates,
             )
             merged_highlights.append(merged)
-            consumed_indices.add((i, last_idx))
-            consumed_indices.add((i + 1, 0))
+            # Replace page A's last highlight with the full merged text.
+            replacements[(i, last_idx)] = merged_text
+            # Remove page B's first highlight (consumed into the merge).
+            replacements[(i + 1, 0)] = None
 
-    # Build updated pages with consumed highlights removed.
+    # Build updated pages with merged highlights inlined.
     updated_pages: list[PageData] = []
     for page_idx, page in enumerate(pages):
-        new_highlights = [
-            h
-            for h_idx, h in enumerate(page.highlights)
-            if (page_idx, h_idx) not in consumed_indices
-        ]
+        new_highlights = []
+        for h_idx, h in enumerate(page.highlights):
+            key = (page_idx, h_idx)
+            if key in replacements:
+                replacement = replacements[key]
+                if replacement is not None:
+                    # Replace partial with full merged text.
+                    new_highlights.append(
+                        HighlightAnnotation(
+                            text=replacement,
+                            page=h.page,
+                            coordinates=h.coordinates,
+                        )
+                    )
+                # else: consumed (page B's partial) — skip.
+            else:
+                new_highlights.append(h)
         updated_pages.append(
             PageData(
                 page=page.page,
                 titles=page.titles,
                 headers=page.headers,
+                headings=page.headings,
                 highlights=new_highlights,
             )
         )

@@ -53,41 +53,115 @@ A tool that converts highlighted text from PDF files into well-structured Markdo
 ### 4.2 PDF Processor
 
 - **Responsibility:** Parse the PDF page by page and extract:
-  - **Titles / Headers** — detected by font size, weight, or style metadata.
+  - **Titles / Headers** — sourced from PDF bookmarks (outline/TOC) when available; falls back to font-size classification.
   - **Highlight Annotations** — PDF highlight annotations (the standard annotation type `/Highlight` stored in the PDF's annotation layer). These are the colored overlays readers add to mark important text.
   - **Page Numbers** — retained as metadata for reference.
-- **Technology Candidates:**
-  - Python: `PyMuPDF` (fitz) — excellent support for annotations and text extraction.
-  - Python: `pdfplumber` — good for layout-aware text extraction.
-- **Output:** A structured intermediate representation (e.g., JSON or in-memory object) containing the extracted data per page.
+- **Technology:** Python `PyMuPDF` (fitz) — excellent support for annotations, bookmarks, and text extraction.
+- **Output:** A structured intermediate representation per page containing headings and highlights with vertical positions.
+
+#### Heading Extraction (Two Strategies)
+
+**Strategy 1 — PDF Bookmarks (preferred):**
+When the PDF has bookmarks (`doc.get_toc()`), they are the authoritative source for headings. Each bookmark entry has `[level, title, page_number]`.
+
+- Bookmark levels 1–2 → titles (rendered as `###` in markdown)
+- Bookmark levels 3+ → headers (rendered as `####` in markdown)
+- Each heading's y-position is resolved by calling `page.search_for(title)` to find the exact vertical position of the heading text on the page. This enables correct reading-order interleaving with highlights.
+
+**Strategy 2 — Font-Size Classification (fallback):**
+When no bookmarks are available, text blocks are classified by font size:
+
+1. Extract all text blocks with their max font sizes.
+2. Identify body text as the **most frequently used** font size.
+3. Text blocks with font sizes **larger than body** are headings.
+4. Largest above-body size → titles; second-largest → headers.
+
+**Filtering:** The `_is_heading()` filter in `markdown_writer.py` rejects text that looks like body paragraphs misclassified as headings:
+- Text longer than 80 characters
+- Multi-line text (contains `\n`)
+- Text ending with `.` or `…` (sentence endings)
+
+#### Highlight Extraction
+
+Highlights are extracted from PDF annotation layers:
+
+1. Iterate over all annotations on each page (`page.annots()`).
+2. Filter for type `PDF_ANNOT_HIGHLIGHT`.
+3. Extract the text within the annotation rectangle via `page.get_textbox(rect)`.
+4. Fallback: use `annot.info["content"]` if the textbox is empty.
+5. Store each highlight with its page number and bounding box coordinates (`x0, y0, x1, y1`), where `y0` is the vertical position used for reading-order sorting.
+
+#### Reading-Order Interleaving
+
+On each page, headings and highlights are interleaved by their vertical position (`y0`), producing output in true reading order. For example, if page 36 has:
+
+- Highlight at y=404 ("Systems thinking is a system of...")
+- Heading at y=467 ("Systems Thinking Is a Practice")
+
+The highlight appears first because it's physically above the heading on the page.
 
 #### Cross-Page Highlight Merging
 
-Highlight annotations sometimes span a page break (i.e., the reader highlighted a passage that continues from the bottom of one page to the top of the next). The PDF Processor addresses this with a **cross-page merger**:
+Highlight annotations sometimes span a page break. The cross-page merger addresses this:
 
 1. After extracting annotations from all pages, sort highlights by `(page, y-coordinate)`.
 2. For each pair of consecutive highlights on adjacent pages, check:
    - The last highlight on page *N* ends within a configurable margin threshold (default: 72 pt / 1 inch) of the bottom edge **and** the first highlight on page *N+1* starts within the same threshold of the top edge.
    - The two text fragments form an incomplete sentence when taken individually (heuristic: the first fragment does not end with sentence-ending punctuation **and** the second fragment starts with a lowercase letter).
-3. When both conditions are met, merge the two highlights into a single logical block and tag it with the originating page range (e.g., `pages: [3, 4]`).
-4. The merged highlight is stored once and excluded from the per-page lists to avoid duplication.
+3. When both conditions are met, merge into a single logical block tagged with the originating page range.
+4. The merged highlight is stored once and excluded from per-page lists to avoid duplication.
 
 #### Intermediate Data Model (per page)
 
-```json
-{
-  "page": 1,
-  "titles": ["Chapter 1: Introduction"],
-  "headers": ["1.1 Background", "1.2 Motivation"],
-  "highlights": [
-    {
-      "text": "This is an important highlighted sentence.",
-      "page": 1,
-      "coordinates": { "x0": 72, "y0": 500, "x1": 540, "y1": 514 }
-    }
-  ]
-}
+```python
+@dataclass
+class HeadingEntry:
+    text: str
+    level: int       # 1 = title (###), 2 = header (####)
+    y_pos: float     # vertical position on page
+
+@dataclass
+class HighlightAnnotation:
+    text: str
+    page: int
+    coordinates: dict  # {"x0", "y0", "x1", "y1"}
+
+@dataclass
+class PageData:
+    page: int
+    titles: list[str]                    # backward compat
+    headers: list[str]                   # backward compat
+    headings: list[HeadingEntry]         # with positions
+    highlights: list[HighlightAnnotation]
 ```
+
+### 4.2.1 Chunked Processing Pipeline
+
+The PDF is processed in chunks of N pages (default: 10, configurable via `--chunk-size`). For each chunk:
+
+```
+┌──────────────┐    ┌──────────────┐    ┌──────────────┐    ┌──────────────┐
+│  Extract     │───▶│  Merge       │───▶│  Build Raw   │───▶│  AI Format   │───▶ Append to output
+│  Pages       │    │  Cross-Page  │    │  Markdown    │    │  (chunk)     │
+│  (chunk)     │    │  Highlights  │    │              │    │              │
+└──────────────┘    └──────────────┘    └──────────────┘    └──────────────┘
+```
+
+**Skipping empty chunks:** Chunks with no highlights are skipped entirely (no AI call), but their headings are carried forward.
+
+**Heading carry-forward:** When a chunk is skipped, only the **most recent** chapter title (L1/L2) is kept — each new title replaces the previous one to avoid accumulating front-matter (Cover, Copyright, TOC, etc.). Section-level headers accumulate under the current title and reset when a new title appears.
+
+**Known limitation:** A section heading on page N may be the correct parent of a highlight on page N+2. Since these may be in different chunks, the section heading context can be lost. The heading carry-forward across chunks partially addresses this, but the AI may still misattribute highlights to the wrong section.
+
+### 4.2.2 Markdown Generation
+
+The `build_markdown()` function produces raw markdown from `PageData`:
+
+1. Determine a document title from the first available title or fall back to "Extracted Notes".
+2. For each page:
+   - If no highlights and no cross-page merges, carry forward titles/headers to next highlighted page.
+   - If highlights exist, interleave headings and highlights by y-position and emit as a page section.
+3. Append any cross-page merged highlights section.
 
 ### 4.3 AI Formatter (Pluggable Provider)
 
@@ -108,9 +182,20 @@ class AIProvider(Protocol):
 
 | Provider | Backend | Authentication |
 |---|---|---|
-| **GitHub Copilot CLI** | Copilot Chat API / GitHub Models | GitHub token (`GITHUB_TOKEN`) |
+| **GitHub Copilot CLI** | `copilot` CLI programmatic mode (`copilot -p`) | GitHub CLI auth (pre-authenticated) |
 | **Google Gemini** | Gemini API (`generativelanguage.googleapis.com`) | Google API key (`GEMINI_API_KEY`) |
 | **OpenAI ChatGPT** | OpenAI Chat Completions API | OpenAI API key (`OPENAI_API_KEY`) |
+
+##### Copilot CLI Provider Details
+
+The Copilot provider invokes the local `copilot` CLI in programmatic mode:
+
+1. Write the prompt to a temp file.
+2. Run `copilot -p "<prompt>" -s --model claude-sonnet-4 --allow-tool write` instructing it to write output to a temp file.
+3. Read the output file, clean up temps.
+4. Fallback: if no output file is created, use stdout.
+
+Uses `--model claude-sonnet-4` and `-s` (silent) for clean output.
 
 The user selects a provider via a CLI flag or configuration file:
 
